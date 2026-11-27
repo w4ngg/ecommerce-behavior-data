@@ -1,0 +1,3 @@
+contract_version: "1.0.0"
+dataset: rees46_multi_category
+raw_format: csv.gz
