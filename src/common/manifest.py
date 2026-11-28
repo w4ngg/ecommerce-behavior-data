@@ -1,5 +1,5 @@
 from contextlib import closing
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -23,6 +23,7 @@ class BatchManifest(BaseModel):
     output_files: list[OutputArtifact | str]
     row_count: int | None = None
     status: str = "COMPLETED"
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 def load_manifest(s3_client, bucket: str, manifest_key: str) -> BatchManifest | None:

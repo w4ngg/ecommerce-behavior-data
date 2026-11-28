@@ -1,10 +1,10 @@
-# Customer retention: raw ingestion
+# Customer retention data pipeline
 
 Run commands from the repository root with Python 3.11 or newer.
 
 ```bash
 python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements-dev.txt
+.venv/bin/python -m pip install -r requirements.txt
 ```
 
 If `.env` does not exist, create it from `.env.example`. Preserve an existing
@@ -42,15 +42,6 @@ archive validation. Row counts are unknown (`null`) at ingestion and belong in
 the silver-stage manifest. Git provenance has a `-dirty` suffix for uncommitted
 changes; commit the source before a run when exact reproducibility is needed.
 
-Offline verification:
-
-```bash
-.venv/bin/python -m pytest -q
-.venv/bin/ruff check src tests
-```
-
-All HTTP and S3 requests in tests are mocked; tests never access your bucket.
-
 ## Kaggle notebook
 
 Import [notebooks/01_ingest_r2_kaggle.ipynb](notebooks/01_ingest_r2_kaggle.ipynb)
@@ -71,5 +62,88 @@ under `/kaggle/working/ingestion_logs/`; secrets are not written to these files.
 Temporary download cache may be lost when the Kaggle runtime ends. The notebook
 does not allocate GPU resources; select the CPU environment in Kaggle yourself.
 For a reproducible batch, pin `GIT_REF` to a commit and use Save & Run All after
-checking the configuration. Notebook tests mock Git, package installation, Kaggle
-Secrets, the ingestion subprocess and R2; they do not run real transfers.
+checking the configuration.
+
+## Raw to Silver
+
+The Silver entry point is `src/etl/raw_to_silver.py`. It reads completed raw
+manifests and processes one monthly archive at a time using local PySpark. Install
+the Silver dependencies (including an isolated Java 21 runtime):
+
+```bash
+.venv/bin/python -m pip install -r requirements-silver.txt
+```
+
+For a small read-only diagnostic, inspect five source records and their typed
+values. This reads only the beginning of the gzip stream, prints schema and data
+quality flags, and does not publish anything to R2:
+
+```bash
+.venv/bin/python -m src.etl.raw_to_silver --year 2019 --month 10 --preview-only --preview-rows 5
+```
+
+To process one month, or all configured months:
+
+```bash
+.venv/bin/python -m src.etl.raw_to_silver --year 2019 --month 10
+.venv/bin/python -m src.etl.raw_to_silver --all
+```
+
+Import `notebooks/02_raw_to_silver_kaggle.ipynb` on Kaggle for the same workflow.
+It includes a small diagnostic cell before the full conversion cell. Commit and
+push the Silver source, contract and requirements before running the notebook.
+
+The default Spark settings are `--master local[4]`, `--driver-memory 4g`,
+`--shuffle-partitions 16` and `--max-records-per-file 1000000`. Driver memory is
+configured before the JVM starts; it is not a total process RAM quota. Set
+`--scratch-dir` to storage with room for the compressed archive, temporary
+classified Parquet, outputs and Spark shuffle. Compressed archive size alone is
+not sufficient for estimating required disk space.
+
+### Data rules
+
+- Read the nine known CSV columns as strings, then create typed values.
+- Parse source timestamps in UTC and create `event_date`.
+- Quarantine malformed records, invalid timestamps, non-positive/invalid user or
+  product IDs, unsupported event types, and events outside the source month.
+- Preserve optional missing brand/category/session values. Invalid category IDs
+  or prices generate warning codes; their original strings remain available.
+- Represent price as `decimal(20,2)`. Values not exactly representable by the
+  configured parser are flagged rather than silently rounded.
+- Keep zero/negative-price events, with `is_valid_purchase=False`. Only purchase
+  events with positive price and a known user qualify as valid purchases.
+- Preserve repeated business events. No global `dropDuplicates` is applied
+  without a reliable event/order identity. Completed source batches are skipped
+  by their input/transform fingerprint and verified outputs.
+
+### Sorting and publication
+
+Silver uses `orderBy("event_time", ...)` followed by a local sort beginning with
+`event_date, event_time` before writing day-partitioned Snappy Parquet. No
+repartition is performed after this sort. Each part file is written in time
+order. Reading a directory of Parquet files still requires `orderBy("event_time")`
+when downstream code needs a globally ordered DataFrame.
+
+Each successful run writes versioned paths:
+
+```text
+silver/events/year=YYYY/month=MM/run_id=.../event_date=YYYY-MM-DD/*.parquet
+quarantine/events/year=YYYY/month=MM/run_id=.../*.parquet
+silver/reports/year=YYYY/month=MM/run_id=.../quality.json
+manifests/silver/year=YYYY/month=MM/runs/<run_id>.json
+manifests/silver/year=YYYY/month=MM/manifest.json
+```
+
+The quality report includes row reconciliation, error/warning counts, null
+counts, event type/date counts and time bounds. Output Parquet row counts are
+checked before upload; uploaded files are read back to compare SHA-256.
+The current monthly manifest is published last, only after every file verifies.
+Downstream jobs must use that manifest's `output_prefix` for Silver events, not
+glob all historical `run_id` directories or all artifacts (which also include
+quarantine/report files).
+
+`--force` creates a new run and republishes the current manifest; old run files
+are retained. On failure, local files and any incomplete remote run remain for
+inspection. A rerun can reuse its verified raw archive but recomputes Spark
+outputs in a new run. `--keep-local` also retains files after success. Raw data
+is never overwritten by this stage.
