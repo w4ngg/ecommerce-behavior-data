@@ -68,11 +68,19 @@ checking the configuration.
 
 The Silver entry point is `src/etl/raw_to_silver.py`. It reads completed raw
 manifests and processes one monthly archive at a time using local PySpark. Install
-the Silver dependencies (including an isolated Java 21 runtime):
+the Silver Python dependencies:
 
 ```bash
 .venv/bin/python -m pip install -r requirements-silver.txt
 ```
+
+Install a full Java 17 or 21 runtime and set `JAVA_HOME`, or make its `java`
+executable available on `PATH`. The script checks the version and required
+`jdk.incubator.vector` module before starting Spark. It also discovers Linux
+OpenJDK installations under `/usr/lib/jvm` and macOS JDK bundles. A trimmed
+`jdk4py` runtime can omit this module and cause `JAVA_GATEWAY_EXITED`, so Silver
+no longer forces that runtime. The Kaggle notebook installs OpenJDK 17 when
+no compatible Java runtime is available.
 
 For a small read-only diagnostic, inspect five source records and their typed
 values. This reads only the beginning of the gzip stream, prints schema and data
@@ -92,6 +100,9 @@ To process one month, or all configured months:
 Import `notebooks/02_raw_to_silver_kaggle.ipynb` on Kaggle for the same workflow.
 It includes a small diagnostic cell before the full conversion cell. Commit and
 push the Silver source, contract and requirements before running the notebook.
+The environment setup cell prints the selected Java version and home. Preview
+output, including JVM startup errors, is streamed to the notebook and saved
+under `/kaggle/working/silver_logs/` before any full-month job is started.
 
 The default Spark settings are `--master local[4]`, `--driver-memory 4g`,
 `--shuffle-partitions 16` and `--max-records-per-file 1000000`. Driver memory is

@@ -1,3 +1,4 @@
 -r requirements.txt
 pyspark>=4.0.1,<4.1
-jdk4py>=21,<22
+# Spark 4 needs a full Java 17/21 runtime, including jdk.incubator.vector.
+# The Kaggle notebook installs OpenJDK when a compatible runtime is unavailable.

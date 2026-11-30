@@ -10,6 +10,7 @@ import os
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -91,11 +92,73 @@ def load_contract(path: Path) -> dict:
     return contract
 
 
+def configure_java_runtime() -> Path:
+    """Select a Java 17/21 runtime containing Spark 4's required vector module."""
+    candidates = []
+    if os.environ.get("JAVA_HOME"):
+        candidates.append(Path(os.environ["JAVA_HOME"]).expanduser())
+    java_on_path = shutil.which("java")
+    if java_on_path:
+        candidates.append(Path(java_on_path).resolve().parent.parent)
+    candidates.extend(path.parent.parent for path in sorted(Path("/usr/lib/jvm").glob("*/bin/java")))
+    candidates.extend(
+        path.parent.parent
+        for path in sorted(Path("/Library/Java/JavaVirtualMachines").glob("*/Contents/Home/bin/java"))
+    )
+    seen = set()
+    failures = []
+    for candidate in candidates:
+        home = candidate.resolve()
+        if home in seen:
+            continue
+        seen.add(home)
+        java = home / "bin" / "java"
+        if not java.is_file() or not os.access(java, os.X_OK):
+            failures.append(f"{home}: bin/java is missing or not executable")
+            continue
+        try:
+            result = subprocess.run(
+                [str(java), "--list-modules"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            failures.append(f"{home}: {error}")
+            continue
+        if result.returncode:
+            detail = (result.stderr or result.stdout).strip()[:500]
+            failures.append(f"{home}: java exited {result.returncode}: {detail}")
+            continue
+        modules = {
+            name: version
+            for line in result.stdout.splitlines()
+            for name, separator, version in [line.strip().partition("@")]
+            if separator
+        }
+        version = modules.get("java.base", "unknown")
+        if version.split(".", 1)[0] not in {"17", "21"}:
+            failures.append(f"{home}: Java {version}; Spark 4.0 requires Java 17 or 21")
+            continue
+        if "jdk.incubator.vector" not in modules:
+            failures.append(f"{home}: Java {version} is missing jdk.incubator.vector")
+            continue
+        os.environ["JAVA_HOME"] = str(home)
+        print(f"[JAVA] version={version} | JAVA_HOME={home} | vector module OK", flush=True)
+        return home
+    detail = "\n".join(failures) or "No Java installation was found."
+    raise RuntimeError(
+        "No compatible full Java runtime found. Install OpenJDK 17/21 and set JAVA_HOME. "
+        "Trimmed jdk4py runtimes can omit jdk.incubator.vector, required by Spark 4. "
+        "On Kaggle, rerun the updated notebook's environment setup cell.\n" + detail
+    )
+
+
 def create_spark_session(scratch: Path, memory: str, master: str, partitions: int) -> SparkSession:
-    import jdk4py
+    configure_java_runtime()
 
     scratch.mkdir(parents=True, exist_ok=True)
-    os.environ["JAVA_HOME"] = str(jdk4py.JAVA_HOME)
     os.environ.setdefault("SPARK_LOCAL_IP", "127.0.0.1")
     os.environ["PYSPARK_PYTHON"] = sys.executable
     os.environ["TZ"] = "UTC"
