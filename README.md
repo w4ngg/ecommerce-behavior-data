@@ -158,3 +158,87 @@ are retained. On failure, local files and any incomplete remote run remain for
 inspection. A rerun can reuse its verified raw archive but recomputes Spark
 outputs in a new run. `--keep-local` also retains files after success. Raw data
 is never overwritten by this stage.
+
+## Silver EDA on Kaggle
+
+Import [notebooks/03_eda_silver_kaggle.ipynb](notebooks/03_eda_silver_kaggle.ipynb).
+Commit and push `requirements-eda.txt`, `src/eda/silver_inputs.py` and
+`src/eda/extended_analysis.py` together
+with the notebook before its repository checkout cell. Use the CPU runtime,
+enable Internet and attach the same three R2 Secrets as the Silver notebook.
+The environment cell installs the EDA libraries and selects a full Java 17/21
+runtime using the existing Spark helper.
+
+The default configuration selects `SILVER_MONTHS = ["2019-10"]`, JVM heap `8g`,
+`local[4]` and 16 shuffle partitions. Change the month list to completed Silver
+months you want to explore. Optional start/end dates use UTC half-open windows;
+without explicit dates the notebook uses the selected month span. Train mode
+requires an exclusive end no later than `2020-02-15`. Descriptive mode permits
+later data for descriptive reporting; keep those findings out of feature/model
+selection on the training split.
+
+The input helper reads current monthly manifests, selects event Parquet only,
+and downloads selected date partitions to a versioned local cache. It preserves
+Hive date paths, checks downloaded bytes against manifest SHA-256, and reuses
+verified cache files. It reads small quality reports separately. It does not
+upload to R2, update manifests, delete old runs, or require Spark S3A jars.
+Set `MAX_DOWNLOAD_GIB` and `MIN_FREE_AFTER_DOWNLOAD_GIB` for your scratch budget;
+the reserve is an initial guard rather than a guaranteed upper bound on Spark
+shuffle or temporary aggregate storage.
+
+The notebook prints schema and five example events, reconciles full-month row
+counts, and covers missing values, event mix, daily activity, weekday/hour
+patterns, purchase prices/value, top products/categories/brands, customer
+frequency/recency, observed purchase-time gaps, and daily anomaly candidates.
+Large operations stay in Spark SQL; only bounded aggregates reach Pandas for
+Seaborn/Matplotlib charts. User and cohort aggregates remain in scratch.
+Anomaly flags are prompts for investigation, not automatic data-cleaning rules.
+
+Historical-buyer cohort analysis runs only when the full `[T0-90d, T0+30d)`
+window is covered by selected completed months. With October alone it is
+explicitly skipped. For the two Train snapshots, select October 2019 through
+February 2020 and set `ANALYSIS_END_EXCLUSIVE = "2020-02-15"`. Missing input
+days remain unknown; covered days without events are zero. The notebook does
+not manufacture negative repurchase labels from incomplete future windows.
+
+Aggregate CSV tables, PNG charts and `run_info.json` are saved under
+`/kaggle/working/eda_silver/<run_id>/`. Provenance records source manifests,
+run IDs, selected artifact checksums, code commit and analysis window.
+Restart the notebook kernel before changing JVM memory after Spark has started.
+
+### Extended EDA questions
+
+The expanded notebook includes price-zero and missing-session diagnostics,
+session-to-user consistency, category-code mapping, numeric ID-band profiles,
+observed event-type coverage, ordered conversion funnels, purchase context,
+consideration depth, traffic versus purchase value, and price bands at cart.
+ID ranges are diagnostic only; missing category codes remain unknown.
+
+Funnel units are first-view or first-cart anchors per
+`(user_id, user_session, product_id)`. The default follow-up horizon is 24 hours.
+The notebook reports incomplete context, multi-user sessions and ambiguous
+stage timestamp ties separately. Only anchors with continuous input coverage
+from `anchor-H` through `anchor+H` enter funnel denominators. Product-stage
+matches use strict chronological order. Raw event-count ratios and purchase
+value per view remain distinct from conversion rates.
+
+Consideration compares both converted and unconverted cart anchors and adds a
+fixed 30-minute feature landmark for view-depth analysis. Retention extensions
+keep Historical Buyers, measure intent in the preceding seven days, and check
+14/30/90-day outcomes independently. First-observed purchase and tenure remain
+limited by the selected input window; they do not establish first-ever purchase
+or registration age. Insufficient history/future is recorded as SKIP.
+
+`RUN_EXTENDED_ANALYSIS`, `RUN_PURCHASE_CONTEXT`, `RUN_CONSIDERATION` and
+`RUN_LIFECYCLE_EXTENSIONS` control the added sections. The heavier optional
+`RUN_PRICE_ASSOCIATION` defaults to `False`. It uses one first eligible cart
+per user/product, a six-hour landmark, and subsequent purchase follow-up across
+sessions. Features use only complete post-cart hourly view/cart price quotes
+available before the landmark, compared with the cart anchor price. It reports
+unadjusted associations and comparisons within product/day strata, not causal
+price elasticity; actual user quote exposure and basket state are unknown.
+
+Large session/journey tables stay in scratch Parquet. They need additional disk
+and shuffle space beyond the downloaded Silver. Only bounded aggregate results
+reach Pandas. `run_info.json` includes metric definitions, configuration,
+per-section progress and lifecycle coverage statuses; CSV/PNG remain local.
